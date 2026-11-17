@@ -52,8 +52,9 @@ const writeCsv = (file, header, rows) => {
 };
 
 // Montant du retour déjà utilisé pour solder des commandes (recouvrement automatique).
-const usedForRecovery = (order) => order.read === true && order.message && order.message.startsWith("Utilisé")
-    ? parseInt(order.amount) - (parseInt(order.rest) || 0)
+// Les espèces remises ensuite sur le reste font baisser "rest" : on les retire pour ne pas les compter deux fois.
+const usedForRecovery = (order, cash = 0) => order.read === true && order.message && order.message.startsWith("Utilisé")
+    ? Math.max(0, parseInt(order.amount) - (parseInt(order.rest) || 0) - cash)
     : 0;
 
 (async () => {
@@ -112,7 +113,7 @@ const usedForRecovery = (order) => order.read === true && order.message && order
         const agg = order.agg_id ? userById.get(order.agg_id) : null;
         const sms = order.trans_id ? smsByTrans.get(order.trans_id) : null;
         const cash = cashByOrder.get(order._id.toString()) || 0;
-        const recovery = usedForRecovery(order);
+        const recovery = usedForRecovery(order, cash);
         return [
             formatDate(order.date),
             agg ? agg.name : order.agg_id,
@@ -189,7 +190,10 @@ const usedForRecovery = (order) => order.read === true && order.message && order
     writeCsv(duplicatesFile, ["Groupe", "Verdict", "Écart (s)", ...columns], duplicateRows);
     writeCsv(misattributedFile, columns, misattributed.map(describe));
 
-    const engaged = (list) => list.reduce((sum, o) => sum + (cashByOrder.get(o._id.toString()) || 0) + usedForRecovery(o), 0);
+    const engaged = (list) => list.reduce((sum, o) => {
+        const cash = cashByOrder.get(o._id.toString()) || 0;
+        return sum + cash + usedForRecovery(o, cash);
+    }, 0);
     const count = (label) => groups.filter(g => verdict(g).startsWith(label)).length;
 
     console.log(`Retours analysés sur ${DAYS} jours : ${returns.length}`);
