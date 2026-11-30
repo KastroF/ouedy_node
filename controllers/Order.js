@@ -1265,76 +1265,70 @@ exports.recoveryAll = async (req, res) => {
     
 }
 
-exports.toRecovery = (req, res) => {
-  
-    Order.findOne({_id: req.body._id}).then((order) => {
-      
-      if(order.status == "initial"){
-        
-          if(order.amount == req.body.amount){
-            
-            order.status = "recovery"; 
-            
-              
-          }else{
-            
-            order.status = "partial"; 
-            order.rest = parseInt(order.amount) - parseInt(req.body.amount);
-            
-          }
-      
-      }else{
-        
-        if(order.rest == req.body.amount){
-          
-            order.status = "recovery"; 
-            order.rest = 0; 
-          
-        }else{
-          
-            order.rest = parseInt(order.rest) - parseInt(req.body.amount)
-        }
-          
-      }
-      
-      const recovery = {
-      
-        author_id: req.auth.userId, 
-        amount: req.body.amount, 
-        date: new Date()
-    
-      }
-      
-      if(order.recoveries){
-        
-          order.recoveries.push(recovery);
-      
-      }else{
-        
-          order.recoveries = [recovery]
-      }
-      
-      Order.updateOne({_id: order._id}, {$set: order}).then(() => {
+// Délai pendant lequel un recouvrement identique (même commande, même montant, même auteur) est un double clic.
+const RECOVERY_DUPLICATE_WINDOW_MS = 30 * 1000;
 
-        notifyOrder(order);
-        res.status(201).json({status: 0});
-          
-      }, (err) => {
-      
-        console.log(err); 
-        res.status(505).json({err})
-    })
-      
-      
-        
-    }, (err) => {
-      
-        console.log(err); 
-        res.status(505).json({err})
-    })
+exports.toRecovery = async (req, res) => {
+
+  try {
+
+    const amount = parseInt(req.body.amount);
+
+    if(!amount || amount <= 0){
+
+        return res.status(200).json({status: 1, message: "Montant invalide"});
+    }
+
+    const order = await Order.findOne({_id: req.body._id});
+
+    if(!order || (order.status !== "initial" && order.status !== "partial")){
+
+        return res.status(200).json({status: 1, message: "Cette commande n'a plus de dette à recouvrer"});
+    }
+
+    // Double clic : le même recouvrement vient déjà d'être enregistré sur cette commande.
+    const since = Date.now() - RECOVERY_DUPLICATE_WINDOW_MS;
+    const duplicate = (order.recoveries || []).some(r => !r.return && String(r.author_id) === String(req.auth.userId)
+        && parseInt(r.amount) === amount && new Date(r.date).getTime() >= since);
+
+    if(duplicate){
+
+        return res.status(200).json({status: 0, message: "Ce recouvrement vient déjà d'être enregistré"});
+    }
+
+    const due = order.status === "initial" ? parseInt(order.amount) : parseInt(order.rest);
+
+    if(amount > due){
+
+        return res.status(200).json({status: 1, message: `Vous ne pouvez pas recouvrer plus que le montant dû (${due} Fcfa)`});
+    }
+
+    const rest = due - amount;
+    const recovery = {author_id: req.auth.userId, amount, date: new Date()};
+
+    // Mise à jour conditionnelle : un second clic (ou un retour) arrivé entre-temps a changé la commande,
+    // la dette n'est alors pas retirée une seconde fois.
+    const updated = await Order.findOneAndUpdate(
+      {_id: order._id, status: order.status, rest: order.status === "initial" ? order.rest ?? null : order.rest},
+      {$set: {status: rest === 0 ? "recovery" : "partial", rest}, $push: {recoveries: recovery}},
+      {new: true}
+    );
+
+    if(!updated){
+
+        return res.status(200).json({status: 0, message: "Cette commande vient d'être modifiée, veuillez actualiser"});
+    }
+
+    notifyOrder(updated);
+    res.status(201).json({status: 0});
+
+  }catch(err){
+
+      console.log(err);
+      res.status(505).json({err})
+  }
 }
 
-// Marque une commande comme non envoyée : elle reste visible (orange, supprimable) mais n'est jamais comptée.
 const markNotSent = async (order, reason) => {
   const updated = await Order.findOneAndUpdate(
     {_id: order._id, status: "order"},
