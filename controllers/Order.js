@@ -23,8 +23,16 @@ const stockCost = (type, amount) => {
 };
 
 // Montant déjà engagé sur le stock de l'agrégateur par des commandes pas encore confirmées.
+// Seules les commandes récentes comptent : une commande "order" de plus de 10 minutes sera expirée,
+// et une commande restée "sending" (confirmation USSD perdue, SMS non rapproché) a été envoyée ou a échoué
+// depuis longtemps — le SMS de solde l'a déjà prise en compte. Sans cette limite, ces commandes bloquées
+// s'accumulaient indéfiniment et faisaient refuser des commandes alors que le solde réel suffisait.
 const reservedStock = async (aggId, type, statuses, excludeId) => {
-  const filter = { agg_id: aggId, type, status: { $in: statuses } };
+  const since = new Date(Date.now() - ORDER_EXPIRATION_MINUTES * 60 * 1000);
+  const recent = statuses.map(status => status === "sending"
+    ? { status, $or: [{ sendingAt: { $gte: since } }, { sendingAt: { $exists: false }, date: { $gte: since } }] }
+    : { status, date: { $gte: since } });
+  const filter = { agg_id: aggId, type, $or: recent };
   if (excludeId) filter._id = { $ne: excludeId };
   const orders = await Order.find(filter, { amount: 1, type: 1 });
   return orders.reduce((sum, o) => sum + stockCost(o.type, o.amount), 0);
