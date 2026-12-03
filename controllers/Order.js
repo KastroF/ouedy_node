@@ -1502,12 +1502,57 @@ exports.getReports = async (req, res) => {
       type = "flash"
   }
   
-    let pipeline; 
+    let pipeline;
     let pipeline2;
     let pipeline4;
-  
+
   try{
-    
+
+    // Retours : tous les retours (tous services) faits par les points sous la charge
+    // de la personne choisie (recouvreur, ou l'agrégateur lui-même pour ses points directs).
+    if(req.body.name == "Retour"){
+
+      const points = await User.find({
+        status: "pos",
+        $or: [
+          {rec_id: req.body._id},
+          {agg_id: req.body._id, $or: [{rec_id: {$exists: false}}, {rec_id: null}, {rec_id: ""}]},
+        ],
+      }).select("_id");
+
+      const match = {
+        status: "return",
+        agent_id: {$in: points.map(p => p._id.toString())},
+        date: {$gte: start, $lte: end},
+      };
+
+      const startAt = parseInt(req.body.startAt) || 0;
+
+      const [orders, totals] = await Promise.all([
+        Order.aggregate([
+          {$match: match},
+          {$sort: {date: -1}},
+          {$skip: startAt},
+          {$limit: 10},
+          {$addFields: {agentObjectId: {$toObjectId: '$agent_id'}}},
+          {$lookup: {from: 'users', localField: 'agentObjectId', foreignField: '_id', as: 'user_info'}},
+          {$unwind: {path: '$user_info', preserveNullAndEmptyArrays: true}},
+        ]),
+        Order.aggregate([
+          {$match: match},
+          {$group: {_id: null, total: {$sum: '$amount'}}},
+        ]),
+      ]);
+
+      return res.status(200).json({
+        status: 0,
+        orders,
+        startAt: orders.length === 10 ? startAt + 10 : null,
+        amount: totals.length > 0 ? totals[0].total : 0,
+        cash: 0, amount1: 0, amount2: 0,
+      });
+    }
+
 
     
     if(req.body.read){
