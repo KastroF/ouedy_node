@@ -1528,7 +1528,7 @@ exports.getReports = async (req, res) => {
 
       const startAt = parseInt(req.body.startAt) || 0;
 
-      const [orders, totals] = await Promise.all([
+      const [orders, totals, unpaid] = await Promise.all([
         Order.aggregate([
           {$match: match},
           {$sort: {date: -1}},
@@ -1542,6 +1542,16 @@ exports.getReports = async (req, res) => {
           {$match: match},
           {$group: {_id: null, total: {$sum: '$amount'}}},
         ]),
+        // Espèces pas encore remises sur ces retours, toutes dates confondues :
+        // retour non traité → tout le montant ; retour traité → ce qui reste (rest).
+        Order.aggregate([
+          {$match: {status: "return", agent_id: match.agent_id}},
+          {$group: {_id: null, toPay: {$sum: {$cond: [
+            {$eq: ['$read', true]},
+            {$cond: [{$gt: ['$rest', 0]}, '$rest', 0]},
+            '$amount',
+          ]}}}},
+        ]),
       ]);
 
       return res.status(200).json({
@@ -1549,6 +1559,7 @@ exports.getReports = async (req, res) => {
         orders,
         startAt: orders.length === 10 ? startAt + 10 : null,
         amount: totals.length > 0 ? totals[0].total : 0,
+        toPay: unpaid.length > 0 ? unpaid[0].toPay : 0,
         cash: 0, amount1: 0, amount2: 0,
       });
     }
